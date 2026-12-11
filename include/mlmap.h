@@ -30,11 +30,11 @@
 
 #include <visualization_msgs/Marker.h>
 #include <visualization_msgs/MarkerArray.h>
-#include <independent_modules/l2grid2d.h>
-#include <independent_modules/l2esdfs_batch_3d.h>
 #include <chrono>
+#include <limits>
 #include <numeric>
 #include <iostream>
+#include <random>
 
 #define logit(x) (log10((x) / (1 - (x))))
 #define logit_inv(x) (pow(10, x) / (1 + pow(10, x)))
@@ -44,20 +44,23 @@ class mlmap
 private:
     typedef Vec3 (*Fun_odds)(Vec3, size_t);
     // original in awareness map node:
-    message_filters::Subscriber<sensor_msgs::PointCloud2> pc_sub;
+    message_filters::Subscriber<sensor_msgs::PointCloud2> pcl_sub;
     message_filters::Subscriber<sensor_msgs::Image> depth_sub;
     message_filters::Subscriber<nav_msgs::Odometry> odom_sub;
     message_filters::Subscriber<sensor_msgs::Imu> imu_sub;
-    typedef message_filters::sync_policies::ApproximateTime<sensor_msgs::Image, nav_msgs::Odometry, sensor_msgs::Imu> ApproxSyncPolicyOdom;
-    message_filters::Synchronizer<ApproxSyncPolicyOdom> *OdomapproxSync_;
+    typedef message_filters::sync_policies::ApproximateTime<sensor_msgs::Image, nav_msgs::Odometry, sensor_msgs::Imu> ApproxSyncPolicyOdomDepth;
+    std::unique_ptr<message_filters::Synchronizer<ApproxSyncPolicyOdomDepth>> OdomDepthapproxSync_;
+
+    typedef message_filters::sync_policies::ApproximateTime<sensor_msgs::PointCloud2, nav_msgs::Odometry, sensor_msgs::Imu> ApproxSyncPolicyOdomPcl;
+    std::unique_ptr<message_filters::Synchronizer<ApproxSyncPolicyOdomPcl>> OdomPclapproxSync_;
     // publisher
     // msg_awareness2local *a2w_pub;
     // msg_awareness *awarenessmap_pub;
     tf2_ros::TransformBroadcaster br;
     // Timer
-    ros::Timer inflate_timer_, tf_timer_;
+    ros::Timer inflate_timer_, tf_timer_, vis_map_timer_;
     int count = 0;
-    double time_total = 0;
+    double mean_time_cost = 0;
     double camera2odom_latency = 0;
     SE3 T_wb;
     ros::Time stamp;
@@ -65,6 +68,7 @@ private:
     bool publish_T_wb;
     bool publish_T_bs;
     bool if_visualize_odds;
+    bool print_time_cost = false;
     geometry_msgs::TransformStamped transformStamped_T_wb;
     geometry_msgs::TransformStamped transformStamped_T_wa;
     geometry_msgs::TransformStamped transformStamped_T_bs;
@@ -72,53 +76,63 @@ private:
 
     // msg_localmap *localmap_pub;
     rviz_vis *globalmap_publisher;
+    rviz_vis inflatedmap_publisher;
     rviz_vis *frontier_publisher;
     rviz_vis *odds_publisher;
     rviz_vis *unknownpts_publisher;
     geometry_msgs::TransformStamped transformStamped_T_wl;
     bool visulize_raycasting;
-    bool enable_project2d;
-    bool enable_esfds;
-    Local2OccupancyGrid2D *occupancy_grid_publisher;
-    Local2ESDFsBatch *esdfs_publisher;
     float total_t;
-    // max_ray_length_ =
-    const double k_depth_scaling_factor_ = 1000.0;
-    const double inv_factor = 1.0 / k_depth_scaling_factor_;
+    double max_depth_m = std::numeric_limits<double>::infinity();
     int skip_pixel_;
     ros::Publisher map_pub, odds_pub;
     ros::NodeHandle nh;
     vector<Vec3> pc_eigen; // body frame
     cv::Mat depth_image_;
-    float cx_, cy_, fx_, fy_;
     float odds_min, odds_max;
     string world_id;
+    string expected_odom_frame;
+    bool odom_twist_in_world_frame = false;
+    std::mt19937 cloud_sampler{std::random_device{}()};
     int inflate_global_n = 2;
     vector<Vec3I> glb_idx_nb_list = vector<Vec3I>(6);
     vector<size_t> subbox_id_nb_list = vector<size_t>(6);
     Vec3 ct_pos;
+
+    double virtual_ground_ = -std::numeric_limits<double>::infinity();
+    double virtual_ceil_ = std::numeric_limits<double>::infinity();
     void tf_timerCb();
     void inflate_timerCb();
+    void visualize_map_timerCb();
+    bool update_sensor_pose(const ros::Time& sensor_stamp, const nav_msgs::Odometry& odom,
+                            const sensor_msgs::Imu& imu);
     void depth_odom_input_callback(const sensor_msgs::Image::ConstPtr &img_Ptr,
                                    const nav_msgs::Odometry::ConstPtr &pose_Ptr,
                                    const sensor_msgs::Imu::ConstPtr &imu_Ptr);
+
+    void pcl_odom_input_callback(const sensor_msgs::PointCloud2::ConstPtr &pcl_Ptr,
+        const nav_msgs::Odometry::ConstPtr &pose_Ptr,
+        const sensor_msgs::Imu::ConstPtr &imu_Ptr);
 
 public:
     typedef std::shared_ptr<mlmap> Ptr;
     awareness_map_cylindrical *awareness_map;
     local_map_cartesian *local_map;
+    float cx_, cy_, fx_, fy_;
     enum
     {
         FREE = 1,
         OCCUPIED = 0,
         UNKNOWN = -1
     };
+    ros::Time last_sensor_time;
     bool has_data = false;
     bool map_updated = false;
+    vector<Vec3> pc_reg_eigen; // world frame
     void init_map(ros::NodeHandle &node_handle);
 
     void project_depth();
-    void update_map();
+    void update_map(const std::string &update_type = "depth");
 
     void setFree_map_in_bound(Vec3 box_min, Vec3 box_max);
 
@@ -140,6 +154,29 @@ public:
     Vec3 getcolor_gray(double ratio);
     void inflate_map();
 };
+
+// class GridMap : public mlmap
+// {
+// public:
+//   GridMap() {}
+//   ~GridMap() {}
+
+//   void initMap(ros::NodeHandle &nh) {
+//     init_map(nh);
+//   };
+//   inline int getOccupancy(Eigen::Vector3d pos);
+//   inline int getInflateOccupancy(Eigen::Vector3d pos);
+//   inline double getResolution();
+//   bool getOdomDepthTimeout() { return flag_depth_odom_timeout_; }
+//   void setDepthIntrinsic(double fx, double fy, double cx, double cy);
+
+//   typedef std::shared_ptr<GridMap> Ptr;
+
+//   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+// private:
+//   bool flag_depth_odom_timeout_ = false;
+// };
 
 inline int mlmap::getOccupancy(const Vec3 &pos_w, float inflate)
 {
@@ -171,6 +208,9 @@ inline int mlmap::getOccupancy(const Vec3 &pos_w, float inflate)
 }
 inline int mlmap::getOccupancy(const Vec3 &pos_w)
 {
+    if (pos_w(2) < virtual_ground_ || pos_w(2) > virtual_ceil_) {
+        return OCCUPIED;
+    }
     Vec3I glb_id;
     size_t subbox_id;
     char res;
@@ -196,6 +236,9 @@ inline int mlmap::getOccupancy(const Vec3 &pos_w)
 
 inline int mlmap::getInflateOccupancy(const Vec3 &pos_w)
 {
+    if (pos_w(2) < virtual_ground_ || pos_w(2) > virtual_ceil_) {
+        return OCCUPIED;
+    }
     Vec3I glb_id;
     size_t subbox_id;
     local_map->get_global_idx(pos_w, glb_id, subbox_id);

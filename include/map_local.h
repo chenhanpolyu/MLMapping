@@ -25,7 +25,7 @@ private:
     unsigned int unique_submap_idx;
 
     bool visibility_check;
-    
+
     float log_odds_hit;
     float log_odds_miss;
     float log_odds_occupied_sh;
@@ -36,7 +36,7 @@ private:
     bool local_switch;
 
     int global_min_idxx, global_min_idxy, global_min_idxz, global_max_idxx, global_max_idxy, global_max_idxz;
-    
+
     vector<Vec3I> nbr_disp;
     vector<Vec3> nbr_disp_real;
     struct VectorHasher
@@ -59,10 +59,12 @@ private:
         // vector<Vec3>  odds_grad; //TODO
     };
 
+    void apply_odd_hit(const Vec3 &p_w);
 public:
     int inflate_n = 3;
     bool apply_inflate = false;
     bool apply_odds_fusion_awareness = true;
+    bool print_time_cost = false;
     double flate_height = 0.1;
     bool apply_explored_area;
     float log_odds_max;
@@ -128,6 +130,7 @@ public:
     inline void get_global_idx(const Vec3 &pt_w, Vec3I &glb_idx, size_t &subbox_id);
     inline bool allocate_ram(Vec3I &glb_idx);
     inline void inflate_atpos(const Vec3I &glb_idx, size_t subbox_id);
+    void rebuild_inflation(const Vec3I &center_block, int block_radius);
 };
 inline size_t local_map_cartesian::mapIdx(Vec3I xyz_idx)
 {

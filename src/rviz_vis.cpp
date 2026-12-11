@@ -306,28 +306,24 @@ void rviz_vis::pub_frontier(local_map_cartesian *localmap,
 
 void rviz_vis::pub_global_local_map(
     local_map_cartesian *localmap,
-    const ros::Time stamp)
+    const ros::Time stamp,
+    bool inflated)
 {
-
     sensor_msgs::PointCloud2 output;
 
     PointCloudP_ptr pc(new PointCloudP);
     pc->header.frame_id = this->frame_id;
     pc->height = 1;
-    // int cnt = 0;
-    for (auto iter = localmap->observed_group_map.begin(); iter != localmap->observed_group_map.end(); iter++)
+    for (const auto &entry : localmap->observed_group_map)
     {
-        int subbox_id = 0;
-        // cout<<"global box id: "<<iter->first.transpose()<<" number: "<<cnt++<<endl;
-        for (auto it = iter->second.occupancy.begin(); it != iter->second.occupancy.end(); it++)
+        const auto &block = entry.second;
+        if (inflated && block.occupancy.size() == 1)
+            continue;
+        const auto &cells = inflated ? block.inflate_occupancy : block.occupancy;
+        for (size_t subbox_id = 0; subbox_id < cells.size(); ++subbox_id)
         {
-            // PointP p1 = localmap->subbox_id2xyz_glb(pt,2);
-            if (*it == 'o')
-            {
-                pc->points.emplace_back(localmap->subbox_id2xyz_glb(iter->first, subbox_id));
-                // cout<<"point: "<<pc->points.back()<<"glb id: "<<iter->first<<"subbox id: "<<*it<<endl;
-            }
-            subbox_id++;
+            if (cells[subbox_id] == 'o')
+                pc->points.emplace_back(localmap->subbox_id2xyz_glb(entry.first, subbox_id));
         }
     }
 

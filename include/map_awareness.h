@@ -40,8 +40,11 @@ private:
         }
     };
     inline void update_odds_hashmap(Vec3I rpz_idx, float odd);
+    bool apply_odds_fusion_;
+    vector<bool> counted_ray_misses;
 
 public:
+    vector<bool> in_range_flag_list;
     SE3 T_wa;
     int map_nZ;
     double map_dZ;
@@ -55,7 +58,7 @@ public:
     vector<Vec3> l2g_msg_miss_pts_l; // pts, miss(non-occupied) measurement, decrease the log-odd value
     vector<float> l2g_msg_hit_odds_l;
     unordered_map<Vec3I, float, VectorHasher> hit_idx_odds_hashmap;
-    unordered_set<size_t> miss_idx_set;
+    vector<size_t> miss_idx_set;
     // Occupied Idx
     vector<unsigned int> occupied_cell_idx;
     // vector<int> diff_r = {-2, -1, 1, 2};
@@ -64,7 +67,9 @@ public:
     inline size_t mapIdx(Vec3I Rho_Phi_z);
     inline size_t mapIdx(int Rho, int Phi, int z);
     void setTbs(SE3 T_bs_in);
-    void init_map(double d_Rho, double d_Phi_deg, double d_Z, int n_Rho, int n_z_below, int n_z_over, bool apply_raycasting, double noise_coe);
+    void init_map(double d_Rho, double d_Phi_deg, double d_Z, int n_Rho, int n_z_below, int n_z_over,
+        bool apply_raycasting, double noise_coe, bool apply_odds_fusion = true,
+        bool deduplicate_ray_misses = false);
     void clear_map();
     // Visit certain cell
     // size_t mapIdx_out(Vec3I Rho_Phi_z);
@@ -72,7 +77,8 @@ public:
     bool xyz2RhoPhiZwithBoderCheck(Vec3 xyz_l, Vec3I &rhophiz, bool &can_do_cast);
 
     // input callback
-    void input_pc_pose(vector<Vec3> PC_s, SE3 T_wb);
+    void input_pc_pose(const vector<Vec3>& PC_s, const SE3& T_wb);
+    void input_pc_reg(const SE3& T_wb);
 };
 
 inline size_t awareness_map_cylindrical::mapIdx(Vec3I Rho_Phi_z)

@@ -1,7 +1,32 @@
 #include "map_local.h"
-
+#include <ros/ros.h>
+#include <utility>
 local_map_cartesian::local_map_cartesian()
 {
+}
+
+void local_map_cartesian::rebuild_inflation(const Vec3I &center_block, int block_radius)
+{
+    std::vector<std::pair<Vec3I, size_t>> occupied_voxels;
+    for (int x = -block_radius; x <= block_radius; ++x)
+        for (int y = -block_radius; y <= block_radius; ++y)
+            for (int z = -block_radius; z <= block_radius; ++z)
+            {
+                const Vec3I block_id = center_block + Vec3I(x, y, z);
+                const auto entry = observed_group_map.find(block_id);
+                if (entry == observed_group_map.end() || entry->second.occupancy.size() <= 1)
+                    continue;
+
+                auto &block = entry->second;
+                block.inflate_occupancy.assign(cell_num_subbox, 'u');
+                for (size_t voxel = 0; voxel < block.occupancy.size(); ++voxel)
+                    if (block.occupancy[voxel] == 'o' && subbox_id2xyz_glb_vec(block_id, voxel)(2) > flate_height)
+                        occupied_voxels.emplace_back(block_id, voxel);
+            }
+
+    // Inflation writes into neighboring blocks, so all resets must finish first.
+    for (const auto &voxel : occupied_voxels)
+        inflate_atpos(voxel.first, voxel.second);
 }
 
 void local_map_cartesian::update_observation(Vec3I glb_idx, size_t subbox_id, Vec3 pt_w)
@@ -138,76 +163,68 @@ void local_map_cartesian::init_map(double d_xyz_in,
     // this->map = std::unique_ptr<vector<CARTESIAN_CELL>>(new vector<CARTESIAN_CELL>());
 }
 
+void local_map_cartesian::apply_odd_hit(const Vec3 &p_w)
+{
+    Vec3I glb_idx;
+    size_t subbox_id;
+    get_global_idx(p_w, glb_idx, subbox_id);
+    // size_t map_idx = mapIdx(xyz_idx);
+    if (allocate_ram(glb_idx))
+    {
+
+        float &cur_voxel_log_odds = observed_group_map[glb_idx].log_odds[subbox_id];
+        if (cur_voxel_log_odds < log_odds_max)
+        {
+            cur_voxel_log_odds += log_odds_hit; // logit(pair_.second);
+            cur_voxel_log_odds = cur_voxel_log_odds > log_odds_max ? log_odds_max : cur_voxel_log_odds;
+            // observed_group_map[glb_idx].log_odds[subbox_id] = log_odds_max;
+        }
+        // set observerable
+        if (cur_voxel_log_odds > log_odds_occupied_sh && observed_group_map[glb_idx].occupancy[subbox_id] != 'o')
+        {
+            observed_group_map[glb_idx].occupancy[subbox_id] = 'o';
+            if (!apply_inflate)
+                observed_group_map[glb_idx].inflate_occupancy[subbox_id] = 'o';
+            if (apply_explored_area)
+                observed_group_map[glb_idx].frontier.erase(subbox_id);
+            obs_cnt++;
+            // occupied_cell_idx_map.emplace(map->at(map_idx).idx);
+        }
+    }
+}
+
 void local_map_cartesian::input_pc_pose_direct(awareness_map_cylindrical *a_map)
 {
     // local_switch = false;
     SE3 T_wa = a_map->T_wa;
+    using Clock = std::chrono::high_resolution_clock;
+    auto t0 = Clock::now();
+
     if (apply_odds_fusion_awareness)
     {
         for (auto pair_ : a_map->hit_idx_odds_hashmap)
         {
-            Vec3I glb_idx;
-            size_t subbox_id;
             Vec3 p_w = T_wa * a_map->map->at(a_map->mapIdx(pair_.first)).center_pt;
-            get_global_idx(p_w, glb_idx, subbox_id);
-            // size_t map_idx = mapIdx(xyz_idx);
-            if (allocate_ram(glb_idx))
-            {
-
-                if (observed_group_map[glb_idx].log_odds[subbox_id] < log_odds_max)
-                {
-                    observed_group_map[glb_idx].log_odds[subbox_id] += log_odds_hit; // logit(pair_.second);
-                    observed_group_map[glb_idx].log_odds[subbox_id] = observed_group_map[glb_idx].log_odds[subbox_id] > log_odds_max ? log_odds_max : observed_group_map[glb_idx].log_odds[subbox_id];
-                    // observed_group_map[glb_idx].log_odds[subbox_id] = log_odds_max;
-                }
-                // set observerable
-                if (observed_group_map[glb_idx].log_odds[subbox_id] > log_odds_occupied_sh && observed_group_map[glb_idx].occupancy[subbox_id] != 'o')
-                {
-                    observed_group_map[glb_idx].occupancy[subbox_id] = 'o';
-                    if (!apply_inflate)
-                        observed_group_map[glb_idx].inflate_occupancy[subbox_id] = 'o';
-                    if (apply_explored_area)
-                        observed_group_map[glb_idx].frontier.erase(subbox_id);
-                    obs_cnt++;
-                    // occupied_cell_idx_map.emplace(map->at(map_idx).idx);
-                }
-            }
+            apply_odd_hit(p_w);
         }
     }
     else
     {
+        size_t index = 0;
+//        size_t cnt = 0;
         for (auto p_w : a_map->pcl_w)
         {
-            Vec3I glb_idx;
-            size_t subbox_id;
-            get_global_idx(p_w, glb_idx, subbox_id);
-            // size_t map_idx = mapIdx(xyz_idx);
-            if (allocate_ram(glb_idx))
-            {
-
-                if (observed_group_map[glb_idx].log_odds[subbox_id] < log_odds_max)
-                {
-                    observed_group_map[glb_idx].log_odds[subbox_id] += log_odds_hit; // logit(pair_.second);
-                    observed_group_map[glb_idx].log_odds[subbox_id] = observed_group_map[glb_idx].log_odds[subbox_id] > log_odds_max ? log_odds_max : observed_group_map[glb_idx].log_odds[subbox_id];
-                    // observed_group_map[glb_idx].log_odds[subbox_id] = log_odds_max;
-                }
-                // set observerable
-                if (observed_group_map[glb_idx].log_odds[subbox_id] > log_odds_occupied_sh && observed_group_map[glb_idx].occupancy[subbox_id] != 'o')
-                {
-                    observed_group_map[glb_idx].occupancy[subbox_id] = 'o';
-                    if (!apply_inflate)
-                        observed_group_map[glb_idx].inflate_occupancy[subbox_id] = 'o';
-                    if (apply_explored_area)
-                        observed_group_map[glb_idx].frontier.erase(subbox_id);
-                    obs_cnt++;
-                    // occupied_cell_idx_map.emplace(map->at(map_idx).idx);
-                }
+            if (a_map->in_range_flag_list[index++]) {
+                apply_odd_hit(p_w);
+//                ++cnt;
             }
-            // if (apply_explored_area)
-            //     update_observation(map_idx);
         }
+//        std::cout<<"hit size: "<<cnt<<std::endl;
     }
-    for (auto idx : a_map->miss_idx_set)
+    auto t1 = Clock::now();
+    double dt1 = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(t1 - t0).count();
+
+    for (const auto& idx : a_map->miss_idx_set)
     {
         Vec3I glb_idx;
         size_t subbox_id;
@@ -219,18 +236,20 @@ void local_map_cartesian::input_pc_pose_direct(awareness_map_cylindrical *a_map)
         if (allocate_ram(glb_idx))
         {
 
-            if (observed_group_map[glb_idx].log_odds[subbox_id] >= log_odds_min)
+            float& cur_odds = observed_group_map[glb_idx].log_odds[subbox_id];
+            if (cur_odds >= log_odds_min)
             {
-                observed_group_map[glb_idx].log_odds[subbox_id] += log_odds_miss; // log_odds_miss is negative, so add it
-                observed_group_map[glb_idx].log_odds[subbox_id] = observed_group_map[glb_idx].log_odds[subbox_id] < log_odds_min ? log_odds_min : observed_group_map[glb_idx].log_odds[subbox_id];
+                cur_odds += log_odds_miss; // log_odds_miss is negative, so add it
+                cur_odds = cur_odds < log_odds_min ? log_odds_min : cur_odds;
                 // observed_group_map[glb_idx].log_odds[subbox_id] = log_odds_min;
             }
             // set free
-            if (observed_group_map[glb_idx].log_odds[subbox_id] < log_odds_occupied_sh && observed_group_map[glb_idx].occupancy[subbox_id] != 'f')
+            char& cur_occupancy = observed_group_map[glb_idx].occupancy[subbox_id];
+            if (cur_odds < log_odds_occupied_sh && cur_occupancy != 'f')
             {
-                if (observed_group_map[glb_idx].occupancy[subbox_id] == 'u' && apply_explored_area)
+                if (apply_explored_area && cur_occupancy == 'u')
                     update_observation(glb_idx, subbox_id, p_w);
-                observed_group_map[glb_idx].occupancy[subbox_id] = 'f';
+                cur_occupancy = 'f';
                 if (!apply_inflate)
                     observed_group_map[glb_idx].inflate_occupancy[subbox_id] = 'f';
                 if (apply_explored_area)
@@ -241,6 +260,10 @@ void local_map_cartesian::input_pc_pose_direct(awareness_map_cylindrical *a_map)
         // if (apply_explored_area)
         //     update_observation(map_idx);
     }
+
+    auto t2 = Clock::now();
+    double dt2 = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(t2 - t1).count();
+
     for (auto glb_idx : observed_subboxes)
     {
         if (observed_group_map.find(glb_idx) != observed_group_map.end() &&
@@ -266,7 +289,18 @@ void local_map_cartesian::input_pc_pose_direct(awareness_map_cylindrical *a_map)
         }
     }
     observed_subboxes.clear();
-    // cout << "memory expand times: " << ram_expand_cnt << " obs number: " << obs_cnt << endl;
+    auto t3 = Clock::now();
+    double dt3 = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(t3 - t2).count();
+    if (print_time_cost)
+    {
+        ROS_INFO("[mlmapping] update local OCCUPIED: %.3f ms", dt1);
+        ROS_INFO("[mlmapping] update local FREE or UNKNOWN: %.3f ms", dt2);
+        ROS_INFO("[mlmapping] adjust memory: %.3f ms", dt3);
+        cout << "memory expand times: " << ram_expand_cnt << endl;
+        cout << "ray-cast miss set size: "<< a_map->miss_idx_set.size()<< endl;
+    }
+
+    //
     // cout << "frontier size: " << frontier_cell_global_idx_map.size() << " observed size: " << observed_cell_global_idx_map.size() << endl;
     // cout << occupied_cell_idx_map.size()<<endl;
     // cout << PC_miss_a.size()<<endl;

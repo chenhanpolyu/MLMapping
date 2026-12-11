@@ -65,7 +65,8 @@ public:
 
     void pub_global_local_map(
         local_map_cartesian *localmap,
-        const ros::Time stamp);
+        const ros::Time stamp,
+        bool inflated = false);
 
     void pub_unkown_pts(
     local_map_cartesian *localmap,

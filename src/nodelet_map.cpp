@@ -18,7 +18,7 @@ namespace mlmapping_ns
         virtual void onInit()
         {
             cout << "ML mapping node launched!" << endl;
-            ros::NodeHandle nh = getMTPrivateNodeHandle();
+            ros::NodeHandle nh = getPrivateNodeHandle();
             mapPtr.reset(new mlmap);
             mapPtr->init_map(nh);
             // ros::Timer timer1 = nh.createTimer(ros::Duration(0.1), boost::bind(&mlmap::timerCb1, mapPtr));

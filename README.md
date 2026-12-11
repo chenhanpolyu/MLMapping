@@ -1,5 +1,27 @@
 # MLMapping(Multilayer Mapping Kit)-Embedded version
 
+## UAPE 融合版
+
+ROS 包名为 `mlmapping`。可以由规划器在同一进程调用库，也可以用 `mlmapping/MlMapNodeletClass` 单独启动。首先在 ROS Noetic 工作区编译本包，依赖见 [package.xml](package.xml)。当前仿真配置见 [config_sim.yaml](launch/config/config_sim.yaml)。融合入口以 `mapping_config` 选择配置文件，并将路径写入 `/mlmapping_configfile`。
+
+| 默认话题 | 用途 |
+| --- | --- |
+| `/mlmapping/depth` | 深度图，支持 `16UC1` 毫米和 `32FC1` 米 |
+| `/mlmapping/pcl` | 备选输入，已配准到 `world_frame_id` 的 `sensor_msgs/PointCloud2`，要求 FLOAT32 类型的 x/y/z 字段 |
+| `/mlmapping/odom`、`/mlmapping/imu` | 与深度图或点云做近似时间同步的里程计和 IMU |
+| `/global_map`、`/inflated_map` | RViz 用的原始占据和膨胀占据点云，类型均为 `sensor_msgs/PointCloud2` |
+
+- 相机内参由 `mlmapping_cam_fx/fy/cx/cy` 指定，`T_B_S` 为光学传感器系到机体系的变换。`camera2odom_latency` 配置传感器到里程计的时间补偿，`OdometryTwistInWorldFrame` 配置里程计线速度是否已在世界系。输入坐标系需与配置和 launch 的规划世界系一致。
+- `mlmapping_max_depth` 是沿光轴的深度上限，仿真默认为 8 m。深度值须为有限数且严格大于 0、小于上限。`16UC1` 的最大整数哨兵值也会过滤。感知层径向范围由 `mlmapping_am_d_Rho * mlmapping_am_n_Rho` 配置，世界地图可以保留此前观测。
+- `mlmapping_inflate_n` 以体素为单位指定膨胀范围，`mlmapping_inflate_global_n` 以分块为单位指定局部重建窗口。膨胀更新周期为 0.2 s，更新时先重置窗口内的膨胀层，再跨分块写入新标记。
+- `/inflated_map` 有订阅者时才生成和发布可视化点云。只想关闭 RViz 显示时，取消订阅即可，地图内部仍更新膨胀层。用 `getOccupancy` 查询原始占据，用 `getInflateOccupancy` 查询膨胀占据。
+- 仿真默认关闭 `mlmapping_print_time_cost`。需要诊断时可在地图配置中打开。
+
+```bash
+catkin_make tests
+(cd build && ctest -R mlmapping_depth_test --output-on-failure)
+```
+
 ### Use it with a planner
 You can acquire the information of one global position in the world from the map data structure directly with this **Embedded version**. Just build this package first in your workspace, include the header file ````#include <mlmap.h>```` in your project, and use the interface functions. The initialization only need the ros nodehandle, and it receives the ros messages automatically to build the map. Check nodelet_map.cpp for reference.
 
@@ -11,8 +33,8 @@ Here is a brief example for initialization:
 #include <Eigen/Eigen>
 int main(int argc, char **argv)
 {
-  ros::NodeHandle nh("~");
   ros::init(argc, argv, "traj_planner");
+  ros::NodeHandle nh("~");
 
   mlmap::Ptr mapPtr;
   mapPtr.reset(new mlmap);
@@ -34,8 +56,6 @@ Don't forget to set the parameter of "/mlmapping_configfile", for example, inclu
 ````
 <param name="/mlmapping_configfile" type="string" value="$(find mlmapping)/launch/config/config_sim.yaml"/>
 ````
- It is very fast, and most map update steps can be finished **within 2 ms**.
-
 **Interface functions** 
 
 Set the status of one piece of the entire map into free (input the min and max corner coordinate of the region):

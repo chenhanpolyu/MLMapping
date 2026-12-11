@@ -1,5 +1,8 @@
 #include "map_awareness.h"
 
+#include <algorithm>
+#include <limits>
+
 
 awareness_map_cylindrical::awareness_map_cylindrical()
 {
@@ -16,7 +19,9 @@ void awareness_map_cylindrical::setTbs(SE3 T_bs_in)
     this->T_bs = T_bs_in;
 }
 
-void awareness_map_cylindrical::init_map(double d_Rho, double d_Phi_deg, double d_Z, int n_Rho, int n_z_below, int n_z_over, bool apply_raycasting, double noise_coe)
+void awareness_map_cylindrical::init_map(double d_Rho, double d_Phi_deg, double d_Z, int n_Rho,
+    int n_z_below, int n_z_over, bool apply_raycasting, double noise_coe,
+    bool apply_odds_fusion, bool deduplicate_ray_misses)
 {
     this->noise_coe_ = noise_coe;
     this->map_dRho = d_Rho;
@@ -77,24 +82,36 @@ void awareness_map_cylindrical::init_map(double d_Rho, double d_Phi_deg, double 
         }
     }
     cout << "awareness map contain " << map->size() << " cells" << endl;
+    this->miss_idx_set.reserve(map->size());
+    counted_ray_misses.assign(deduplicate_ray_misses ? map->size() : 0, false);
+    this->in_range_flag_list.reserve(20000); // for MID360(20w points per second) at 10 HZ
     first_input = true;
     visibility_check = apply_raycasting;
+    apply_odds_fusion_ = apply_odds_fusion;
 }
 
 bool awareness_map_cylindrical::xyz2RhoPhiZwithBoderCheck(Vec3 xyz_l, Vec3I &rhophiz, bool &can_do_cast)
 {
     double rho = sqrt(pow(xyz_l(0), 2) + pow(xyz_l(1), 2));
-    int rho_idx = static_cast<int>(rho / this->map_dRho);
+    const double radial_cell = rho / map_dRho;
+    const double vertical_cell = std::floor((xyz_l(2) - z_border_min) / map_dZ);
+    if (!xyz_l.allFinite() || radial_cell > std::numeric_limits<int>::max() ||
+        vertical_cell < std::numeric_limits<int>::min() ||
+        vertical_cell > std::numeric_limits<int>::max())
+    {
+        can_do_cast = false;
+        return false;
+    }
+    int rho_idx = static_cast<int>(radial_cell);
     // double phi0 = atan2(xyz_l(1),xyz_l(0));
-    double phi = fast_atan2(xyz_l(1), xyz_l(0));
+    double phi = rho == 0.0 ? 0.0 : fast_atan2(xyz_l(1), xyz_l(0));
     // if (abs(phi - phi0) > 3)
     // cout<<"phi diff:"<<" "<<phi<<" "<<phi0<<" "<< xyz_l(1)/xyz_l(0)<<endl;
     // cout<<"phi diff: "<<abs(phi - phi0) << endl;
     if (phi < 0)
         phi += 2 * M_PI;
     int phi_idx = static_cast<int>(phi / this->map_dPhi);
-    double z = xyz_l(2) - this->z_border_min;
-    int z_idx = static_cast<int>(floor(z / this->map_dZ));
+    int z_idx = static_cast<int>(vertical_cell);
     rhophiz = Vec3I(rho_idx, phi_idx, z_idx);
     can_do_cast = (rho_idx >= 0 && phi_idx >= 0 && phi_idx < this->map_nPhi);
     if (
@@ -128,7 +145,7 @@ float awareness_map_cylindrical::get_odds(int diff, size_t r)
     float res = up - down < 0.001 ? 0.001 : up - down;
     res = res >= 0.999 ? 0.999 : res;
     return res;
-    // return res / (1 - res);   //use p/(1-p) already 
+    // return res / (1 - res);   //use p/(1-p) already
 }
 
 
@@ -170,106 +187,56 @@ void awareness_map_cylindrical::update_hits(Vec3 p_l, Vec3I rpz_idx, size_t map_
     }
 }
 
-void awareness_map_cylindrical::input_pc_pose(vector<Vec3> PC_s, SE3 T_wb)
+void awareness_map_cylindrical::input_pc_pose(const vector<Vec3>& PC_s, const SE3& T_wb)
 {
-    // this->l2g_msg_hit_pts_l.clear();
-    // this->l2g_msg_miss_pts_l.clear();
-    // this->l2g_msg_hit_odds_l.clear();
-    this->hit_idx_odds_hashmap.clear();
-    this->miss_idx_set.clear();
-    // this->occupied_cell_idx.clear();
-
-    // STEP 1: transfer from previous map
-    // Frame [w]orld, [s]ensor, [b]ody, [l]ocalmap; [g]lobalmap
-    T_wa = SE3(SO3(Quaterniond(1, 0, 0, 0)), T_wb.translation());
-    SE3 T_ws = T_wb * this->T_bs;
-    SE3 T_ls = T_wa.inverse() * T_ws;
-    // only for visualization, not used.
-    // if(first_input)
-    // {
-    //     first_input = false;
-    // }else
-    // {
-    //     //map_tmp = map;
-    //     this->map.swap(this->map_tmp);
-    //     for(auto& cell:*this->map)
-    //     {
-    //         cell.is_occupied = false;
-    //     }
-    //     Vec3 t_diff = -(T_wa.translation()-this->last_T_wa.translation());
-    //     for(auto& cell:*this->map_tmp)
-    //     {
-    //         if(cell.is_occupied)
-    //         {
-    //             Vec3 transfered_pt_l = cell.sampled_xyz + t_diff;
-    //             Vec3I rpz_idx;
-    //             if(xyz2RhoPhiZwithBoderCheck(transfered_pt_l, ))
-    //             {//set observerable
-    //                 size_t map_idx = mapIdx(rpz_idx);
-    //                 if(map->at(map_idx).is_occupied == false)
-    //                 {
-    //                     map->at(map_idx).is_occupied = true;
-    //                     map->at(map_idx).sampled_xyz = transfered_pt_l;
-    //                     this->occupied_cell_idx.emplace_back(map_idx);
-    //                 }
-    //             }
-    //         }
-    //     }
-    // }
-    // STEP 2: Add measurement
+    const SE3 T_ws = T_wb * T_bs;
     pcl_w.clear();
-    for (auto p_s : PC_s)
+    pcl_w.reserve(PC_s.size());
+    for (const auto& p_s : PC_s)
+        pcl_w.emplace_back(T_ws * p_s);
+    input_pc_reg(T_wb);
+}
+
+void awareness_map_cylindrical::input_pc_reg(const SE3& T_wb)
+{
+    hit_idx_odds_hashmap.clear();
+    miss_idx_set.clear();
+    in_range_flag_list.clear();
+    std::fill(counted_ray_misses.begin(), counted_ray_misses.end(), false);
+    T_wa = SE3(SO3(Quaterniond(1, 0, 0, 0)), T_wb.translation());
+
+    for (const auto& p_w : pcl_w)
     {
-        auto p_l = T_ls * p_s;
+        const Vec3 p_l = p_w - T_wb.translation();
         Vec3I rpz_idx;
         bool can_do_cast;
-        size_t map_idx;
-        pcl_w.emplace_back(p_l + T_wb.translation());
-        bool inside_range = xyz2RhoPhiZwithBoderCheck(p_l, rpz_idx, can_do_cast);
-        if (inside_range)
-        {
-            map_idx = mapIdx(rpz_idx);
-            update_hits(p_l, rpz_idx, map_idx);
-        }
-        if (can_do_cast && visibility_check)
-        {
-            double raycasting_rate;
-            if (inside_range)
-            {
+        const bool inside_range = xyz2RhoPhiZwithBoderCheck(p_l, rpz_idx, can_do_cast);
+        in_range_flag_list.emplace_back(inside_range);
+        if (inside_range && apply_odds_fusion_)
+            update_hits(p_l, rpz_idx, mapIdx(rpz_idx));
+        if (!can_do_cast || !visibility_check)
+            continue;
 
-                raycasting_rate = map->at(map_idx).raycasting_z_over_rho;
-            }
-            else
+        const int end_r = rpz_idx[0];
+        const double end_z = rpz_idx[2];
+        const double raycasting_rate = inside_range
+            ? map->at(mapIdx(rpz_idx)).raycasting_z_over_rho
+            : (end_r > 0 ? (end_z - map_center_z_idx) / end_r : 0.0);
+        const int clipped_r = std::min(end_r, map_nRho - 1);
+        const double clipped_z = std::round(end_z - (end_r - clipped_r) * raycasting_rate);
+        for (int r = clipped_r - 1; r > 0; --r)
+        {
+            const double z = std::round(clipped_z - (clipped_r - r) * raycasting_rate);
+            if (z < 0 || z >= map_nZ)
+                continue;
+            const size_t cell = mapIdx(r, rpz_idx[1], static_cast<int>(z));
+            if (!counted_ray_misses.empty())
             {
-                // calculate the raycasting rate again
-                if (rpz_idx[0] > 0)
-                {
-                    raycasting_rate = (rpz_idx[2] - this->map_center_z_idx) / (rpz_idx[0] * 1.0);
-                }
-                else
-                {
-                    raycasting_rate = 0;
-                }
+                if (counted_ray_misses[cell])
+                    continue;
+                counted_ray_misses[cell] = true;
             }
-            if (rpz_idx[0] >= map_nRho)
-            {
-                rpz_idx[2] = static_cast<int>(round(rpz_idx[2] - ((rpz_idx[0] - map_nRho + 1) * raycasting_rate)));
-                rpz_idx[0] = map_nRho - 1;
-            }
-            for (int r = rpz_idx[0] - 1; r > 0; r--)
-            {
-                int diff_r = rpz_idx[0] - r;
-                int raycasting_z = static_cast<int>(round(rpz_idx[2] - (diff_r * raycasting_rate)));
-                // map->at(this->mapIdx(Vec3I(r,rpz_idx[1],raycasting_z))).is_occupied = false;
-                if (0 <= raycasting_z && raycasting_z < map_nZ)
-                    miss_idx_set.emplace(this->mapIdx(Vec3I(r, rpz_idx[1], raycasting_z)));
-                    // l2g_msg_miss_pts_l.emplace_back(map->at(this->mapIdx(Vec3I(r, rpz_idx[1], raycasting_z))).center_pt);
-            }
+            miss_idx_set.emplace_back(cell);
         }
-
-        else
-            cout << "point out range: " << p_l.transpose() << ", " << rpz_idx.transpose() << endl;
     }
-    // cout<<"miss nodes size: "<<l2g_msg_miss_pts_l.size()<<endl;
-    // this->last_T_wa = T_wa;
 }
